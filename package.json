@@ -1,0 +1,33 @@
+{
+  "name": "@neuroboy-ai/verifiers",
+  "version": "1.0.0",
+  "description": "Zero-dependency deterministic math & parser verifiers for AI agents (SEC DCF, Hyperliquid L2/isolated liquidation, XRPL XLS-30 AMM vs CLOB hybrid split, Cargo.lock crates.io parser, Vancomycin AUC24/MIC PK).",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test test/verifiers.test.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "ai-agents",
+    "verifiers",
+    "dcf",
+    "hyperliquid",
+    "xrpl",
+    "amm",
+    "rust",
+    "cargo-lock",
+    "vancomycin",
+    "pharmacokinetics",
+    "neuroboy"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/neuroboy-ai/neuroboy-verifiers.git"
+  },
+  "homepage": "https://neuroboy.ai/mcp-guide"
+}
