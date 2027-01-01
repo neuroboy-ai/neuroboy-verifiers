@@ -1,0 +1,53 @@
+{
+  "title": "neuroboy-verifiers: Zero-Dependency Deterministic Math & Parser Verifiers for AI Agents (Python & Node.js)",
+  "upload_type": "software",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "NEUROBOY",
+      "affiliation": "neuroboy.ai"
+    }
+  ],
+  "description": "Zero-dependency deterministic verifiers for AI agents across Python (PyPI) and Node.js (npm): SEC EDGAR DCF valuation, Hyperliquid isolated liquidation & L2 VWAP slippage, XRPL XLS-30 AMM vs CLOB hybrid execution split, Rust Cargo.lock crates.io parser, and 2020 IDSA Vancomycin AUC24/MIC pharmacokinetics.",
+  "keywords": [
+    "ai-agents",
+    "verifiers",
+    "dcf",
+    "hyperliquid",
+    "xrpl",
+    "rust-security",
+    "pharmacokinetics"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://neuroboy.ai/benchmarks",
+      "relation": "isSupplementedBy",
+      "resource_type": "dataset"
+    },
+    {
+      "identifier": "https://neuroboy.ai/tools/dcf-sensitivity",
+      "relation": "isDocumentedBy",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://neuroboy.ai/tools/hyperliquid-liquidation",
+      "relation": "isDocumentedBy",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://neuroboy.ai/tools/xrpl-amm-simulator",
+      "relation": "isDocumentedBy",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://neuroboy.ai/tools/rust-cve-scanner",
+      "relation": "isDocumentedBy",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://neuroboy.ai/tools/vancomycin-pk",
+      "relation": "isDocumentedBy",
+      "resource_type": "software"
+    }
+  ]
+}

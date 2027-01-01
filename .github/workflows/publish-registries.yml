@@ -1,0 +1,127 @@
+name: CI & Multi-Registry Release (PyPI, npm)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_registries:
+        description: "Publish current version from main to PyPI and npm"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Verify Python & Node.js Verifiers + Build Artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Run Node.js unit tests
+        run: npm test
+      - name: Run Python unit tests & build sdist/wheel (unprivileged job)
+        run: |
+          python -m pip install --upgrade "build==1.2.2.post1"
+          PYTHONPATH=python python -m unittest discover -s tests -v
+          python -m build
+      - name: Verify version parity & main ancestry for releases
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, tomllib
+          pkg = json.loads(pathlib.Path("package.json").read_text())["version"]
+          pyp = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
+          if pkg != pyp:
+              raise SystemExit(f"Version mismatch: npm={pkg}, pypi={pyp}")
+          ref_name = os.environ.get("REF_NAME", "")
+          if os.environ.get("REF_TYPE") == "tag" and ref_name != f"v{pkg}":
+              raise SystemExit(f"Tag {ref_name} != v{pkg}")
+          PY
+          if [ "$REF_TYPE" = "tag" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            git fetch origin main
+            git merge-base --is-ancestor HEAD origin/main
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: python-dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish-pypi:
+    name: Publish Python Package to PyPI
+    needs: [test-and-build]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_registries)
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: python-dist
+          path: dist
+      - name: Check PyPI publish configuration
+        id: cfg
+        env:
+          HAS_TOKEN: ${{ secrets.PYPI_API_TOKEN != '' && '1' || '0' }}
+          HAS_OIDC: ${{ vars.PYPI_OIDC_ENABLED == '1' && '1' || '0' }}
+        run: |
+          if [ "$HAS_TOKEN" != "1" ] && [ "$HAS_OIDC" != "1" ]; then
+            echo "::notice::Neither PYPI_API_TOKEN nor PYPI_OIDC_ENABLED=1 configured yet; skipping PyPI publish."
+            echo "run_publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish built dist to PyPI
+        if: steps.cfg.outputs.run_publish == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
+
+  publish-npm:
+    name: Publish Node Package to npm
+    needs: [test-and-build]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_registries)
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Install npm >= 11.5.1 for OIDC Trusted Publishing
+        if: vars.NPM_OIDC_ENABLED == '1'
+        run: npm install -g npm@11.6.2
+      - name: Publish to npm with provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_OIDC_ENABLED: ${{ vars.NPM_OIDC_ENABLED }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ] && [ "$NPM_OIDC_ENABLED" != "1" ]; then
+            echo "::notice::Neither NPM_TOKEN nor NPM_OIDC_ENABLED=1 configured yet; skipping npm publish."
+            exit 0
+          fi
+          npm publish --access public --provenance --ignore-scripts

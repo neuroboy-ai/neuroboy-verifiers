@@ -1,40 +1,57 @@
 /**
- * @neuroboy-ai/verifiers — Zero-dependency deterministic verifiers for AI agents.
- * MIT License — https://neuroboy.ai/mcp-guide
+ * @neuroboy-ai/verifiers - Zero-dependency deterministic verifiers for AI agents.
+ * MIT License - https://neuroboy.ai/benchmarks
  */
 
-const DECIMAL_STR_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const DECIMAL_STR_RE = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?$/;
 const CRATE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const CRATE_VER_RE = /^[0-9A-Za-z._+-]{1,40}$/;
 const CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index";
+const MAX_BOOK_LEVELS = 512;
 
 export function strictNum(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : NaN;
   if (typeof v === "string") {
-    const s = v.trim();
-    if (!DECIMAL_STR_RE.test(s)) return NaN;
+    if (v.length > 128) return NaN;
+    const s = v.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+    if (s.length === 0 || s.length > 64 || !DECIMAL_STR_RE.test(s)) return NaN;
     const n = Number(s);
     return Number.isFinite(n) ? n : NaN;
   }
   return NaN;
 }
 
-function roundPrice(v) {
-  if (!Number.isFinite(v)) return null;
+function roundDec(v, scale) {
+  if (!Number.isFinite(v) || Math.abs(v) > 1e290) return null;
+  const mult = Math.pow(10, scale);
+  const scaled = v * mult;
+  if (!Number.isFinite(scaled)) return null;
+  const sign = scaled < 0 ? -1 : 1;
+  return (sign * Math.floor(Math.abs(scaled) + 0.5)) / mult;
+}
+
+export function roundPrice(v) {
+  if (!Number.isFinite(v) || Math.abs(v) > 1e290) return null;
   const abs = Math.abs(v);
   if (abs === 0) return 0;
-  if (abs >= 1) return Math.round(v * 1e5) / 1e5;
-  return Number(v.toPrecision(6));
+  if (abs >= 1) return roundDec(v, 5);
+  // Deterministic 6-significant-digit half-away-from-zero rounding matching Python Decimal ROUND_HALF_UP
+  const exp = Math.floor(Math.log10(abs));
+  const decimals = 5 - exp;
+  if (decimals < 0 || decimals > 280) return Number(v.toPrecision(6));
+  return roundDec(v, decimals);
 }
 
 export function parseCargoLock(rawText, maxPackages = 200) {
-  const txt = String(rawText || "");
-  if (!txt.trim()) return { packages: [], truncated: false, skippedNonCratesIo: 0, skippedInvalid: 0 };
-  const bounded = txt.slice(0, 131072);
+  if (typeof rawText !== "string") {
+    throw new TypeError("rawText must be a string");
+  }
+  if (!rawText.trim()) return { packages: [], truncated: false, skippedNonCratesIo: 0, skippedInvalid: 0 };
+  const bounded = rawText.slice(0, 131072);
   const lines = bounded.split(/\r?\n/);
   const seen = new Set();
   const packages = [];
-  let truncated = txt.length > 131072;
+  let truncated = rawText.length > 131072;
   let skippedNonCratesIo = 0;
   let skippedInvalid = 0;
   let inPkg = false;
@@ -93,8 +110,15 @@ export function parseCargoLock(rawText, maxPackages = 200) {
 
 export function computeDcfMath({ fcfM, netDebtM = null, sharesM, spotPrice = null, waccPct = 9.5, growthPct = 12.0, terminalGrowthPct = 3.0, years = 5, interestExpenseM = null, taxRatePct = 21.0 }) {
   const fcf = strictNum(fcfM);
-  const hasNetDebt = netDebtM !== null && netDebtM !== undefined && Number.isFinite(strictNum(netDebtM));
-  const nd = hasNetDebt ? strictNum(netDebtM) : null;
+  let hasNetDebt = false;
+  let nd = null;
+  if (netDebtM !== null && netDebtM !== undefined) {
+    nd = strictNum(netDebtM);
+    if (!Number.isFinite(nd) || Math.abs(nd) > 1e15) {
+      return { ok: false, error: "netDebtM must be null or a finite number within +/- 1e15" };
+    }
+    hasNetDebt = true;
+  }
   const sh = strictNum(sharesM);
   const wacc = strictNum(waccPct);
   const g = strictNum(growthPct);
@@ -113,8 +137,8 @@ export function computeDcfMath({ fcfM, netDebtM = null, sharesM, spotPrice = nul
   if (interestExpenseM !== null && interestExpenseM !== undefined) {
     const intExp = strictNum(interestExpenseM);
     const tax = strictNum(taxRatePct);
-    if (!Number.isFinite(intExp) || intExp < 0 || !Number.isFinite(tax) || tax < 0 || tax > 60) {
-      return { ok: false, error: "interest_expense_m must be >= 0 and tax_rate_pct must be 0..60" };
+    if (!Number.isFinite(intExp) || intExp < 0 || intExp > 1e12 || !Number.isFinite(tax) || tax < 0 || tax > 60) {
+      return { ok: false, error: "interest_expense_m must be 0..1e12 and tax_rate_pct must be 0..60" };
     }
     baseCashFlow = fcf + intExp * (1 - tax / 100);
     cashFlowBasis = "unlevered_fcff_adjusted";
@@ -131,7 +155,7 @@ export function computeDcfMath({ fcfM, netDebtM = null, sharesM, spotPrice = nul
       projFcf *= (1 + gr);
       const pv = projFcf / Math.pow(1 + w, yr);
       pvFcf += pv;
-      schedule.push({ year: yr, fcf_m: Math.round(projFcf * 10) / 10, pv_m: Math.round(pv * 10) / 10 });
+      schedule.push({ year: yr, fcf_m: roundDec(projFcf, 1), pv_m: roundDec(pv, 1) });
     }
     const terminalValue = (projFcf * (1 + tgr)) / (w - tgr);
     const pvTerminal = terminalValue / Math.pow(1 + w, n);
@@ -142,26 +166,36 @@ export function computeDcfMath({ fcfM, netDebtM = null, sharesM, spotPrice = nul
   };
 
   const base = evalCase(wacc, g, tg);
-  if (!Number.isFinite(base.evM) || !Number.isFinite(base.terminalValue) || (hasNetDebt && !Number.isFinite(base.impliedPx))) {
+  if (
+    roundDec(base.evM, 1) === null ||
+    roundDec(base.terminalValue, 1) === null ||
+    (hasNetDebt && (roundDec(base.eqM, 1) === null || roundDec(base.impliedPx, 2) === null))
+  ) {
     return { ok: false, error: "Valuation overflowed finite numeric bounds" };
   }
-  const spotRaw = spotPrice !== null && spotPrice !== undefined ? strictNum(spotPrice) : NaN;
-  const spot = Number.isFinite(spotRaw) && spotRaw > 0 ? spotRaw : null;
-  const upsidePct = (spot && hasNetDebt && Number.isFinite(base.impliedPx))
-    ? Math.round(((base.impliedPx - spot) / spot) * 10000) / 100
+  let spot = null;
+  if (spotPrice !== null && spotPrice !== undefined) {
+    const spotRaw = strictNum(spotPrice);
+    if (!Number.isFinite(spotRaw) || spotRaw <= 0 || spotRaw > 1e12) {
+      return { ok: false, error: "spotPrice must be null or a positive finite number <= 1e12" };
+    }
+    spot = spotRaw;
+  }
+  const upsidePct = (spot !== null && hasNetDebt && Number.isFinite(base.impliedPx))
+    ? roundDec(((base.impliedPx - spot) / spot) * 100, 2)
     : null;
 
   const waccSteps = [wacc - 1, wacc, wacc + 1].filter((x) => x >= 3 && x <= 25);
   const tgSteps = [tg - 0.5, tg, tg + 0.5].filter((x) => x >= -2 && x <= 8);
   const sensitivity = waccSteps.map((wVal) => ({
-    wacc_pct: Math.round(wVal * 100) / 100,
+    wacc_pct: roundDec(wVal, 2),
     cases: tgSteps.map((tVal) => {
-      if (wVal - tVal < 0.5) return { terminal_growth_pct: Math.round(tVal * 100) / 100, enterprise_value_m: null, implied_share_price: null };
+      if (wVal - tVal < 0.5) return { terminal_growth_pct: roundDec(tVal, 2), enterprise_value_m: null, implied_share_price: null };
       const c = evalCase(wVal, g, tVal);
       return {
-        terminal_growth_pct: Math.round(tVal * 100) / 100,
-        enterprise_value_m: Number.isFinite(c.evM) ? Math.round(c.evM * 10) / 10 : null,
-        implied_share_price: hasNetDebt && Number.isFinite(c.impliedPx) ? Math.round(c.impliedPx * 100) / 100 : null,
+        terminal_growth_pct: roundDec(tVal, 2),
+        enterprise_value_m: roundDec(c.evM, 1),
+        implied_share_price: hasNetDebt ? roundDec(c.impliedPx, 2) : null,
       };
     }),
   }));
@@ -171,16 +205,16 @@ export function computeDcfMath({ fcfM, netDebtM = null, sharesM, spotPrice = nul
     cash_flow_basis: cashFlowBasis,
     assumptions: { wacc_pct: wacc, fcf_growth_pct: g, terminal_growth_pct: tg, years: n },
     valuation: {
-      base_fcf_m: Math.round(baseCashFlow * 10) / 10,
-      net_debt_m: hasNetDebt ? Math.round(nd * 10) / 10 : null,
-      shares_m: Math.round(sh * 10) / 10,
-      pv_of_fcfs_m: Math.round(base.pvFcf * 10) / 10,
-      terminal_value_m: Math.round(base.terminalValue * 10) / 10,
-      pv_of_terminal_value_m: Math.round(base.pvTerminal * 10) / 10,
-      enterprise_value_m: Math.round(base.evM * 10) / 10,
-      equity_value_m: hasNetDebt ? Math.round(base.eqM * 10) / 10 : null,
-      implied_share_price: hasNetDebt ? Math.round(base.impliedPx * 100) / 100 : null,
-      spot_price: spot ? Math.round(spot * 100) / 100 : null,
+      base_fcf_m: roundDec(baseCashFlow, 1),
+      net_debt_m: hasNetDebt ? roundDec(nd, 1) : null,
+      shares_m: roundDec(sh, 1),
+      pv_of_fcfs_m: roundDec(base.pvFcf, 1),
+      terminal_value_m: roundDec(base.terminalValue, 1),
+      pv_of_terminal_value_m: roundDec(base.pvTerminal, 1),
+      enterprise_value_m: roundDec(base.evM, 1),
+      equity_value_m: hasNetDebt ? roundDec(base.eqM, 1) : null,
+      implied_share_price: hasNetDebt ? roundDec(base.impliedPx, 2) : null,
+      spot_price: spot !== null ? roundDec(spot, 2) : null,
       upside_downside_pct: upsidePct,
     },
     projected_fcfs: base.schedule,
@@ -192,43 +226,60 @@ export function computeHyperliquidTradeMath({ markPx, oraclePx = null, maxLevera
   const s = typeof side === "string" ? side.trim().toLowerCase() : "";
   if (s !== "long" && s !== "short") return { ok: false, error: "side must be 'long' or 'short'" };
   const mark = strictNum(markPx);
-  const oracle = oraclePx !== null && oraclePx !== undefined && Number.isFinite(strictNum(oraclePx)) && strictNum(oraclePx) > 0
-    ? strictNum(oraclePx)
-    : mark;
+  let oracle = mark;
+  if (oraclePx !== null && oraclePx !== undefined) {
+    const oraRaw = strictNum(oraclePx);
+    if (!Number.isFinite(oraRaw) || oraRaw <= 0 || oraRaw > 1e12) {
+      return { ok: false, error: "Invalid oracle price" };
+    }
+    oracle = oraRaw;
+  }
   const maxLev = strictNum(maxLeverage);
   const ntl = strictNum(notionalUsd);
   const lev = strictNum(leverage);
   const hrs = strictNum(holdHours);
-  if (!Number.isFinite(mark) || mark <= 0) return { ok: false, error: "Invalid mark price" };
-  if (!Number.isFinite(maxLev) || maxLev < 1) return { ok: false, error: "maxLeverage must be >= 1" };
+  const f1h = strictNum(funding1h);
+  if (!Number.isFinite(mark) || mark <= 0 || mark > 1e12) return { ok: false, error: "Invalid mark price" };
+  if (!Number.isFinite(maxLev) || maxLev < 1 || maxLev > 200) return { ok: false, error: "maxLeverage must be between 1 and 200" };
   if (!Number.isFinite(ntl) || ntl <= 0 || ntl > 1e6) return { ok: false, error: "notional_usd must be between 0 and 1,000,000 (base tier)" };
   if (!Number.isFinite(lev) || lev < 1 || lev > maxLev) return { ok: false, error: `leverage must be between 1 and ${maxLev}` };
   if (!Number.isFinite(hrs) || hrs <= 0 || hrs > 8760) return { ok: false, error: "hold_hours must be between 1 and 8760" };
+  if (!Number.isFinite(f1h) || Math.abs(f1h) > 1) return { ok: false, error: "funding1h must be a finite rate within +/- 1.0" };
 
-  const levels = Array.isArray(bookLevels) ? bookLevels : [];
-  const bookMissing = l2Unavailable || levels.length === 0;
+  if (Array.isArray(bookLevels) && bookLevels.length > MAX_BOOK_LEVELS) {
+    return { ok: false, error: `bookLevels exceeds maximum ${MAX_BOOK_LEVELS} levels` };
+  }
+  const rawLevels = Array.isArray(bookLevels) ? bookLevels : [];
+  const cleanLevels = rawLevels
+    .map((lvl) => ({ px: strictNum(lvl?.px), sz: strictNum(lvl?.sz) }))
+    .filter((lvl) => Number.isFinite(lvl.px) && lvl.px > 0 && lvl.px <= 1e12 && Number.isFinite(lvl.sz) && lvl.sz > 0 && lvl.sz <= 1e12)
+    .sort((a, b) => (s === "long" ? a.px - b.px : b.px - a.px));
+
+  const bookMissing = l2Unavailable || cleanLevels.length === 0;
   let remUsd = ntl;
   let filledUsd = 0;
   let filledCoins = 0;
   if (!bookMissing) {
-    for (const lvl of levels) {
-      const px = strictNum(lvl?.px);
-      const sz = strictNum(lvl?.sz);
-      if (!Number.isFinite(px) || px <= 0 || !Number.isFinite(sz) || sz <= 0) continue;
-      const takeUsd = Math.min(remUsd, px * sz);
+    for (const lvl of cleanLevels) {
+      const takeUsd = Math.min(remUsd, lvl.px * lvl.sz);
       filledUsd += takeUsd;
-      filledCoins += takeUsd / px;
+      filledCoins += takeUsd / lvl.px;
       remUsd -= takeUsd;
       if (remUsd <= 1e-6) break;
     }
   }
   const hasAnyFill = !bookMissing && filledCoins > 0;
   const isFullFill = hasAnyFill && remUsd <= 1e-6;
-  const fillCoveragePct = hasAnyFill ? Math.round((filledUsd / ntl) * 10000) / 100 : 0;
+  const fillCoveragePct = hasAnyFill ? roundDec((filledUsd / ntl) * 100, 2) : 0;
   const vwapFillPx = hasAnyFill ? (filledUsd / filledCoins) : null;
-  const refPx = Number.isFinite(strictNum(midPx)) && strictNum(midPx) > 0 ? strictNum(midPx) : mark;
+  let refPx = mark;
+  if (midPx !== null && midPx !== undefined) {
+    const midRaw = strictNum(midPx);
+    if (!Number.isFinite(midRaw) || midRaw <= 0 || midRaw > 1e12) return { ok: false, error: "Invalid midPx" };
+    refPx = midRaw;
+  }
   const slippageBps = hasAnyFill
-    ? Math.round(((s === "long" ? (vwapFillPx - refPx) : (refPx - vwapFillPx)) / refPx) * 1000000) / 100
+    ? roundDec(((s === "long" ? (vwapFillPx - refPx) : (refPx - vwapFillPx)) / refPx) * 10000, 2)
     : null;
 
   const entryRef = hasAnyFill ? vwapFillPx : mark;
@@ -236,14 +287,13 @@ export function computeHyperliquidTradeMath({ markPx, oraclePx = null, maxLevera
   const mmr = 1 / (2 * maxLev);
   const liqDistanceFrac = (1 / lev - mmr) / (1 - dir * mmr);
   const liquidationPx = Math.max(0, entryRef * (1 - dir * liqDistanceFrac));
-  const liqBufferPct = Math.round((Math.abs(liquidationPx - entryRef) / entryRef) * 10000) / 100;
-  const f1h = Number.isFinite(strictNum(funding1h)) ? strictNum(funding1h) : 0;
+  const liqBufferPct = roundDec((Math.abs(liquidationPx - entryRef) / entryRef) * 100, 2);
   const estFundingCostUsd = f1h * (ntl / entryRef) * oracle * hrs * dir;
 
   return {
     ok: true,
     side: s,
-    notional_usd: Math.round(ntl * 100) / 100,
+    notional_usd: roundDec(ntl, 2),
     leverage: lev,
     max_leverage: maxLev,
     mark_px: roundPrice(mark),
@@ -253,12 +303,12 @@ export function computeHyperliquidTradeMath({ markPx, oraclePx = null, maxLevera
     slippage_bps: slippageBps,
     l2_fill_coverage_pct: fillCoveragePct,
     full_fill: isFullFill,
-    initial_margin_usd: Math.round((ntl / lev) * 100) / 100,
-    maintenance_margin_rate_pct: Math.round(mmr * 10000) / 100,
-    maintenance_margin_usd: Math.round((ntl * mmr) * 100) / 100,
+    initial_margin_usd: roundDec(ntl / lev, 2),
+    maintenance_margin_rate_pct: roundDec(mmr * 100, 2),
+    maintenance_margin_usd: roundDec(ntl * mmr, 2),
     isolated_liquidation_px: roundPrice(liquidationPx),
     liquidation_buffer_pct: liqBufferPct,
-    est_funding_cost_usd: Math.round(estFundingCostUsd * 100) / 100,
+    est_funding_cost_usd: roundDec(estFundingCostUsd, 2),
   };
 }
 
@@ -269,10 +319,14 @@ export function computeXrplExecutionMath({ amountIn, ammPool = null, clobBids = 
   }
   const rBase = ammPool ? strictNum(ammPool.reserveBase) : NaN;
   const rQuote = ammPool ? strictNum(ammPool.reserveQuote) : NaN;
-  const hasPool = Number.isFinite(rBase) && rBase > 0 && Number.isFinite(rQuote) && rQuote > 0;
-  const feeBps = ammPool && Number.isFinite(strictNum(ammPool.feeBps)) && strictNum(ammPool.feeBps) >= 0
-    ? strictNum(ammPool.feeBps)
-    : 0;
+  const hasPool = Number.isFinite(rBase) && rBase > 0 && rBase <= 1e15 && Number.isFinite(rQuote) && rQuote > 0 && rQuote <= 1e15;
+  let feeBps = 0;
+  if (ammPool && ammPool.feeBps !== undefined && ammPool.feeBps !== null) {
+    feeBps = strictNum(ammPool.feeBps);
+    if (!Number.isFinite(feeBps) || feeBps < 0 || feeBps > 1000) {
+      return { ok: false, error: "ammPool.feeBps must be between 0 and 1000" };
+    }
+  }
   const feeMult = Math.max(0, 1 - feeBps / 10000);
 
   const ammOutputFor = (xIn) => {
@@ -292,35 +346,53 @@ export function computeXrplExecutionMath({ amountIn, ammPool = null, clobBids = 
       effective_price: roundPrice(effPx),
       spot_price: roundPrice(spotPx),
       trading_fee_bps: feeBps,
-      total_price_impact_bps: spotPx > 0 ? Math.round(((spotPx - effPx) / spotPx) * 1000000) / 100 : null,
+      total_price_impact_bps: spotPx > 0 ? roundDec(((spotPx - effPx) / spotPx) * 10000, 2) : null,
     };
   }
 
+  if (Array.isArray(clobBids) && clobBids.length > MAX_BOOK_LEVELS) {
+    return { ok: false, error: `clobBids exceeds maximum ${MAX_BOOK_LEVELS} levels` };
+  }
   const cleanBids = (Array.isArray(clobBids) ? clobBids : [])
     .map((l) => ({ px: strictNum(l?.px), sz: strictNum(l?.sz) }))
-    .filter((l) => Number.isFinite(l.px) && l.px > 0 && Number.isFinite(l.sz) && l.sz > 0)
+    .filter((l) => Number.isFinite(l.px) && l.px > 0 && l.px <= 1e12 && Number.isFinite(l.sz) && l.sz > 0 && l.sz <= 1e15)
     .sort((a, b) => b.px - a.px);
+
+  // Precompute prefix sums for O(log N) CLOB output evaluation
+  const prefSz = [0];
+  const prefOut = [0];
+  for (const lvl of cleanBids) {
+    prefSz.push(prefSz[prefSz.length - 1] + lvl.sz);
+    prefOut.push(prefOut[prefOut.length - 1] + lvl.sz * lvl.px);
+  }
+  const clobOutAt = (xClob) => {
+    if (xClob <= 0 || cleanBids.length === 0) return 0;
+    const maxBookSz = prefSz[prefSz.length - 1];
+    if (xClob >= maxBookSz) return prefOut[prefOut.length - 1];
+    let lo = 0;
+    let hi = cleanBids.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (prefSz[mid + 1] >= xClob) hi = mid;
+      else lo = mid + 1;
+    }
+    return prefOut[lo] + (xClob - prefSz[lo]) * cleanBids[lo].px;
+  };
 
   let clobQuote = null;
   let clobOutRaw = 0;
   let clobFullFill = false;
   if (cleanBids.length > 0) {
-    let rem = amtIn;
-    let filledIn = 0;
-    for (const lvl of cleanBids) {
-      const take = Math.min(rem, lvl.sz);
-      filledIn += take;
-      clobOutRaw += take * lvl.px;
-      rem -= take;
-      if (rem <= 1e-9) break;
-    }
+    const maxBookSz = prefSz[prefSz.length - 1];
+    const filledIn = Math.min(amtIn, maxBookSz);
     if (filledIn > 0) {
-      clobFullFill = rem <= 1e-9;
+      clobOutRaw = clobOutAt(filledIn);
+      clobFullFill = amtIn - filledIn <= 1e-9;
       clobQuote = {
         amount_out: roundPrice(clobOutRaw),
         effective_price: roundPrice(clobOutRaw / filledIn),
         best_bid_price: roundPrice(cleanBids[0].px),
-        fill_coverage_pct: Math.round((filledIn / amtIn) * 10000) / 100,
+        fill_coverage_pct: roundDec((filledIn / amtIn) * 100, 2),
         full_fill: clobFullFill,
       };
     }
@@ -343,17 +415,6 @@ export function computeXrplExecutionMath({ amountIn, ammPool = null, clobBids = 
       }
       if (cumSz >= amtIn - 1e-9) break;
     }
-    const clobOutAt = (xClob) => {
-      let rem = xClob;
-      let out = 0;
-      for (const lvl of cleanBids) {
-        const take = Math.min(rem, lvl.sz);
-        out += take * lvl.px;
-        rem -= take;
-        if (rem <= 1e-9) break;
-      }
-      return out;
-    };
     let bestClobIn = 0;
     let bestTotal = ammOutRaw;
     for (const cIn of candidates) {
@@ -381,13 +442,13 @@ export function computeXrplExecutionMath({ amountIn, ammPool = null, clobBids = 
     if (hybridQuote) {
       verdict = "HYBRID_SPLIT";
       const bestSingle = clobFullFill ? Math.max(ammOutRaw, clobOutRaw) : ammOutRaw;
-      advantageBps = bestSingle > 0 ? Math.round(((hybridOutRaw - bestSingle) / bestSingle) * 1000000) / 100 : 0;
+      advantageBps = bestSingle > 0 ? roundDec(((hybridOutRaw - bestSingle) / bestSingle) * 10000, 2) : 0;
     } else if (!clobFullFill || ammOutRaw >= clobOutRaw) {
       verdict = "AMM_BETTER";
-      advantageBps = clobFullFill && clobOutRaw > 0 ? Math.round(((ammOutRaw - clobOutRaw) / clobOutRaw) * 1000000) / 100 : null;
+      advantageBps = clobFullFill && clobOutRaw > 0 ? roundDec(((ammOutRaw - clobOutRaw) / clobOutRaw) * 10000, 2) : null;
     } else {
       verdict = "CLOB_BETTER";
-      advantageBps = ammOutRaw > 0 ? Math.round(((clobOutRaw - ammOutRaw) / ammOutRaw) * 1000000) / 100 : 0;
+      advantageBps = ammOutRaw > 0 ? roundDec(((clobOutRaw - ammOutRaw) / ammOutRaw) * 10000, 2) : 0;
     }
   } else if (clobQuote) {
     verdict = "CLOB_ONLY";
@@ -412,7 +473,7 @@ export function computeVancomycinPk({ ageYears, sex, weightKg, heightCm, scrMgDl
   if (!Number.isFinite(scr) || scr < 0.2 || scr > 15) return { ok: false, error: "scrMgDl must be between 0.2 and 15" };
   if (!Number.isFinite(dose) || dose < 250 || dose > 4000) return { ok: false, error: "doseMg must be between 250 and 4000" };
   if (!Number.isFinite(tau) || tau < 4 || tau > 72) return { ok: false, error: "intervalHours must be between 4 and 72" };
-  if (!Number.isFinite(tInf) || tInf <= 0 || tInf >= tau) return { ok: false, error: "infusionHours must be > 0 and < intervalHours" };
+  if (!Number.isFinite(tInf) || tInf < 0.25 || tInf >= tau) return { ok: false, error: "infusionHours must be >= 0.25 and < intervalHours" };
   if (!Number.isFinite(mic) || mic <= 0 || mic > 16) return { ok: false, error: "micMgL must be between 0 and 16" };
 
   const isFemale = s === "f" || s === "female";
@@ -420,7 +481,6 @@ export function computeVancomycinPk({ ageYears, sex, weightKg, heightCm, scrMgDl
   const ibwKg = (isFemale ? 45.5 : 50.0) + 2.3 * inchesOver5Ft;
   const dosingWtKg = wt > ibwKg * 1.2 ? ibwKg + 0.4 * (wt - ibwKg) : Math.min(wt, ibwKg);
   const crclMlMin = (((140 - age) * dosingWtKg) / (72 * scr)) * (isFemale ? 0.85 : 1.0);
-  // Matzke population PK: Ke (h^-1) = 0.00083 * CrCl + 0.0044; Vd = 0.7 L/kg actual body weight
   const ke = 0.00083 * crclMlMin + 0.0044;
   const vdL = 0.7 * wt;
   const clLh = ke * vdL;
@@ -429,23 +489,29 @@ export function computeVancomycinPk({ ageYears, sex, weightKg, heightCm, scrMgDl
   const cminSs = cmaxSs * Math.exp(-ke * (tau - tInf));
   const auc24 = (dose * (24 / tau)) / clLh;
   const aucMicRatio = auc24 / mic;
-  // Nephrotoxicity risk depends on absolute AUC24 (> 600 mg*h/L), evaluated before efficacy (AUC24/MIC >= 400).
-  const targetStatus = auc24 > 600
-    ? "SUPRATHERAPEUTIC_NEPHROTOXIC_RISK"
-    : (aucMicRatio < 400 ? "SUBTHERAPEUTIC" : "IN_TARGET_400_600");
+  if (roundDec(cmaxSs, 1) === null || roundDec(cminSs, 1) === null || roundDec(auc24, 1) === null || roundDec(aucMicRatio, 1) === null) {
+    return { ok: false, error: "Pharmacokinetic model overflowed finite numeric bounds" };
+  }
+  // 2020 IDSA/ASHP: absolute AUC24 > 600 nephrotoxicity check first, then require both absolute AUC24 >= 400 and AUC24/MIC >= 400
+  let targetStatus = "IN_TARGET_400_600";
+  if (auc24 > 600) {
+    targetStatus = "SUPRATHERAPEUTIC_NEPHROTOXIC_RISK";
+  } else if (auc24 < 400 || aucMicRatio < 400) {
+    targetStatus = "SUBTHERAPEUTIC";
+  }
 
   return {
     ok: true,
-    crcl_ml_min: Math.round(crclMlMin * 10) / 10,
-    dosing_weight_kg: Math.round(dosingWtKg * 10) / 10,
-    vd_l: Math.round(vdL * 10) / 10,
-    ke_per_h: Math.round(ke * 10000) / 10000,
-    half_life_h: Math.round(halfLifeH * 10) / 10,
-    clearance_l_h: Math.round(clLh * 100) / 100,
-    steady_state_peak_mg_l: Math.round(cmaxSs * 10) / 10,
-    steady_state_trough_mg_l: Math.round(cminSs * 10) / 10,
-    auc24_mg_h_l: Math.round(auc24 * 10) / 10,
-    auc24_mic_ratio: Math.round(aucMicRatio * 10) / 10,
+    crcl_ml_min: roundDec(crclMlMin, 1),
+    dosing_weight_kg: roundDec(dosingWtKg, 1),
+    vd_l: roundDec(vdL, 1),
+    ke_per_h: roundDec(ke, 4),
+    half_life_h: roundDec(halfLifeH, 1),
+    clearance_l_h: roundDec(clLh, 2),
+    steady_state_peak_mg_l: roundDec(cmaxSs, 1),
+    steady_state_trough_mg_l: roundDec(cminSs, 1),
+    auc24_mg_h_l: roundDec(auc24, 1),
+    auc24_mic_ratio: roundDec(aucMicRatio, 1),
     target_status: targetStatus,
   };
 }

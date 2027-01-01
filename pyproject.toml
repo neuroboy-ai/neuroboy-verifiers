@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neuroboy-verifiers"
+version = "1.0.0"
+description = "Zero-dependency deterministic math & parser verifiers for AI agents (SEC DCF, Hyperliquid L2/isolated liquidation, XRPL XLS-30 AMM vs CLOB hybrid split, Cargo.lock crates.io parser, Vancomycin AUC24/MIC PK)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "NEUROBOY" }]
+keywords = [
+  "mcp",
+  "ai-agents",
+  "verifiers",
+  "dcf",
+  "hyperliquid",
+  "xrpl",
+  "amm",
+  "rust",
+  "cargo-lock",
+  "vancomycin",
+  "pharmacokinetics",
+  "neuroboy",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Financial and Insurance Industry",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://neuroboy.ai/benchmarks"
+Documentation = "https://neuroboy.ai/tools"
+"DCF Calculator" = "https://neuroboy.ai/tools/dcf-sensitivity"
+"Hyperliquid Liquidation" = "https://neuroboy.ai/tools/hyperliquid-liquidation"
+"XRPL AMM Simulator" = "https://neuroboy.ai/tools/xrpl-amm-simulator"
+"Rust CVE Scanner" = "https://neuroboy.ai/tools/rust-cve-scanner"
+"Vancomycin PK" = "https://neuroboy.ai/tools/vancomycin-pk"
+Repository = "https://github.com/neuroboy-ai/neuroboy-verifiers"
+Issues = "https://github.com/neuroboy-ai/neuroboy-verifiers/issues"
+
+[tool.setuptools]
+package-dir = { "" = "python" }
+
+[tool.setuptools.packages.find]
+where = ["python"]
