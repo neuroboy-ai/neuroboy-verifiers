@@ -2,7 +2,7 @@
 
 Zero-dependency, deterministic math & parser verifiers built so AI coding, finance, quant, and clinical agents **never hallucinate arithmetic**.
 
-> **Want these verifiers wired directly to live SEC EDGAR XBRL, Hyperliquid L2, XRPL Mainnet, OSV.dev/RustSec & OpenFDA inside Claude Code or Cursor?**
+> **Want these verifiers wired directly to live SEC EDGAR XBRL, Hyperliquid L2, XRPL Mainnet, OSV.dev/RustSec & OpenFDA in any AI harness (Codex, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI)?**
 > Connect the free hosted MCP server (32 live tools, zero API key):
 > ```bash
 > claude mcp add --transport http neuroboy https://neuroboy.ai/mcp
